@@ -50,6 +50,11 @@ jobs:
           WU_API_KEY: ${{ secrets.WU_API_KEY }}
         run: python scripts/fetch_wu.py --out _site/data/pws
 
+      - name: Weather archive for the duck log (KTNALAMO24 hourly)
+        env:
+          WU_API_KEY: ${{ secrets.WU_API_KEY }}
+        run: python scripts/wx_archive.py --out _site/data/pws --cache .mapcache
+
       - name: Save model cache
         if: always()
         uses: actions/cache/save@v4
