@@ -1345,7 +1345,7 @@ async function loadNwsStation(stationsUrl, loc, run){
 // then the nearest NWS station's rain gauge. Estimates are never used: no measured rain = no button.
 const RAIN_SITE = 'alamo';
 // Cloudflare Worker that serves KTNALAMO24 live (worker/wu-worker.js). Paste its URL here; leave '' to use only the Action's file.
-const STATION_LIVE_URL = '';
+const STATION_LIVE_URL = 'https://alamo-wu.crockett.workers.dev/';
 const rainState = {data:null};
 async function rainFromNws(lat, lon){
   const now = Date.now();
