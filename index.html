@@ -472,7 +472,7 @@ const min = a => { const v=valid(a); return v.length?Math.min(...v):null; };
 // =====================================================================
 const SITES = {   // keep in sync with SITES in scripts/build_maps.py
   nashville: {name:'Nashville, TN', short:'Nashville', lat:36.1627, lon:-86.7816, zip:'37203', tz:'America/Chicago'},
-  alamo:     {name:'Alamo, TN',     short:'Alamo',     lat:35.7848, lon:-89.1170, zip:'38001', tz:'America/Chicago', gauge:['wu','smartlife']},  // your stations, in order: Weather Underground KTNALAMO24 (scripts/fetch_wu.py), then Smart Life as a backup
+  alamo:     {name:'Alamo, TN',     short:'Alamo',     lat:35.7848, lon:-89.1170, zip:'38001', tz:'America/Chicago', gauge:['live','wu']},  // your station, in order: live via the Cloudflare Worker (STATION_LIVE_URL), then the hourly Action's data/pws/wu.json
   dresden:   {name:'Dresden, TN',   short:'Dresden',   lat:36.2909, lon:-88.7081, zip:'38225', tz:'America/Chicago'},
   knoxville: {name:'Knoxville, TN', short:'Knoxville', lat:35.9606, lon:-83.9207, zip:'37902', tz:'America/New_York'},
   kingsport: {name:'Kingsport, TN', short:'Kingsport', lat:36.5484, lon:-82.5618, zip:'37660', tz:'America/New_York'}
@@ -1344,6 +1344,8 @@ async function loadNwsStation(stationsUrl, loc, run){
 // Sources, in order: your stations (data/pws/wu.json, then data/pws/smartlife.json, written hourly by the GitHub Action),
 // then the nearest NWS station's rain gauge. Estimates are never used: no measured rain = no button.
 const RAIN_SITE = 'alamo';
+// Cloudflare Worker that serves KTNALAMO24 live (worker/wu-worker.js). Paste its URL here; leave '' to use only the Action's file.
+const STATION_LIVE_URL = '';
 const rainState = {data:null};
 async function rainFromNws(lat, lon){
   const now = Date.now();
@@ -1369,8 +1371,10 @@ async function loadAlamoRain(){
   rainState.station = null;
   for(const g of [].concat(s.gauge || [])){
     if(rainState.station) break;
+    if(g==='live' && !STATION_LIVE_URL) continue;
     try{
-      const j = await fetch(`data/pws/${g}.json?v=${Math.floor(now/3e5)}`).then(x=>{ if(!x.ok) throw 0; return x.json(); });
+      const url = g==='live' ? STATION_LIVE_URL : `data/pws/${g}.json?v=${Math.floor(now/3e5)}`;
+      const j = await fetch(url, {cache:'no-store'}).then(x=>{ if(!x.ok) throw 0; return x.json(); });
       const age = j.updated ? now - Date.parse(j.updated) : Infinity;
       const obsAge = j.current && j.current.time ? now - Date.parse(j.current.time) : age;
       rainState.station = (age < 3*HOUR && obsAge < 3*HOUR && j.online !== false && j.current && Object.keys(j.current).length) ? j : null;
