@@ -93,6 +93,7 @@ NOAA_MODELS = {
 }
 ECMWF_STEPS = list(range(0, 121, 3))                                    # 06/18Z runs (and the fallback)
 ECMWF_STEPS_LONG = list(range(0, 145, 3)) + list(range(150, 241, 6))    # 00/12Z runs go to 240 h and beyond
+ECMWF_SOURCES = ("google", "ecmwf", "aws")   # AWS S3 answered 503 for days in Dec 2026, so it goes last
 ECMWF_PARAMS = {"2t": "t", "2d": "d", "tp": "tp", "tcc": "c", "10fg": "g", "10u": "u", "10v": "v", "msl": "p"}
 
 # --------------------------------------------------------------------------------------------
@@ -500,7 +501,7 @@ def assemble(name, run, mappers, frames, fhs, samplers=None):
 def build_ecmwf(now):
     from ecmwf.opendata import Client
     last_err = None
-    for source in ("aws", "ecmwf", "google"):
+    for source in ECMWF_SOURCES:
         try:
             client = Client(source=source, maximum_retries=3, retry_after=15)   # library default retries for hours
             run = client.latest(type="fc", step=ECMWF_STEPS[-1], param="2t")
@@ -513,25 +514,44 @@ def build_ecmwf(now):
                 except Exception as e:
                     log(f"ECMWF: long range check failed ({e})")
             log(f"ECMWF: newest run {run:%Y-%m-%d %HZ} via {source}, to {steps[-1]} h")
-            return run, (lambda c=client, r=run, s=steps: process_ecmwf(c, r, s)), f"{steps[-1]}h"
+            return run, (lambda r=run, s=steps, first=source: process_ecmwf_any(r, s, first)), f"{steps[-1]}h"
         except Exception as e:
             last_err = e
             log(f"ECMWF: source {source} failed: {e}")
     raise RuntimeError(f"ECMWF unavailable: {last_err}")
 
+def process_ecmwf_any(run, steps, first="aws"):
+    """Download from the source that answered first; if temperature fails there, try the other mirrors."""
+    from ecmwf.opendata import Client
+    errs = []
+    for source in [first] + [x for x in ECMWF_SOURCES if x != first]:
+        try:
+            return process_ecmwf(Client(source=source, maximum_retries=3, retry_after=15), run, steps)
+        except Exception as e:
+            errs.append(f"{source}: {e}")
+            log(f"ECMWF: download via {source} failed ({e})")
+    raise RuntimeError("ECMWF failed on every mirror - " + " | ".join(errs))
+
 def process_ecmwf(client, run, steps=ECMWF_STEPS):
     import pygrib
-    tmp = pathlib.Path("ecmwf_tmp"); tmp.mkdir(exist_ok=True)
-    per_param = {}
+    tmp = pathlib.Path("ecmwf_tmp"); shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(exist_ok=True)
+    per_param, errs = {}, {}
     for param, var in ECMWF_PARAMS.items():
         target = tmp / f"{param}.grib2"
-        try:
-            client.retrieve(date=run.strftime("%Y%m%d"), time=run.hour, type="fc", step=steps, param=param, target=str(target))
-            per_param[param] = target
-        except Exception as e:
-            log(f"ECMWF: {param} unavailable ({e})")
+        for attempt in (1, 2):
+            try:
+                client.retrieve(date=run.strftime("%Y%m%d"), time=run.hour, type="fc", step=steps, param=param, target=str(target))
+                per_param[param] = target
+                break
+            except Exception as e:
+                errs[param] = f"{type(e).__name__}: {e}"
+                log(f"ECMWF: {param} attempt {attempt} failed ({errs[param]})")
+                if attempt == 1:
+                    time.sleep(30)
+        if param == "2t" and "2t" not in per_param:
+            break                       # no temperature = no maps: don't spend time on the rest from this mirror
     if "2t" not in per_param:
-        raise RuntimeError("ECMWF 2t download failed")
+        raise RuntimeError(f"2t download failed ({errs.get('2t', 'unknown')})")   # the real reason lands in status.json
     grbs = pygrib.open(str(per_param["2t"]))
     m0 = grbs.message(1)
     lats, lons = m0.latlons(); lons = ((lons + 180.0) % 360.0) - 180.0
