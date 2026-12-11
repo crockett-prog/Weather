@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Duck migration · Mississippi Flyway</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#f5f6f8;--panel:#fff;--border:#dde1e7;--text:#1a1d23;--muted:#646b78;--c:#7cb342}
+@media (prefers-color-scheme:dark){:root{--bg:#111418;--panel:#1a1e24;--border:#2c323b;--text:#e7eaee;--muted:#9aa3af}}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:980px;margin:0 auto;padding:16px}
+.duckbox{background:var(--panel);border:1px solid var(--border);border-top:5px solid var(--c);border-radius:12px;padding:14px}
+.dhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.dhead b{font-size:18px;color:var(--c)}
+.dhead button{margin-left:auto;font:inherit;font-size:13px;padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--panel);color:var(--text);cursor:pointer}
+.dsub{color:var(--muted);font-size:12px;margin:0 0 10px}
+.dseason{font-size:12px;background:#fff8e1;color:#5d4037;border:1px solid #ffe082;border-radius:8px;padding:6px 10px;margin-bottom:10px}
+#duckMap{height:420px;border-radius:10px;border:1px solid var(--border)}
+.leaflet-container{background:var(--bg)}
+.dleg{display:flex;flex-wrap:wrap;gap:12px;font-size:11px;color:var(--muted);margin:6px 0 4px}
+.dleg i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px;border:1px solid rgba(0,0,0,.35)}
+.dgrid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:12px}
+@media (max-width:760px){.dgrid{grid-template-columns:1fr}#duckMap{height:340px}}
+.dcard{border:1px solid var(--border);border-radius:10px;padding:10px 12px;min-width:0;overflow-x:auto}
+.dcard h3{font-size:14px;margin:0 0 8px}
+.dcard table{width:100%;border-collapse:collapse;font-size:12px}
+.dcard th,.dcard td{padding:4px 6px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap}
+.dcard th:first-child,.dcard td:first-child{text-align:left;white-space:normal}
+.dcard th{color:var(--muted);font-weight:600}
+.dcard a{color:#558b2f}
+.dup{color:#2e7d32;font-weight:600}.ddn{color:#c62828;font-weight:600}
+.dpush{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:600}
+.dpush.s{background:#2e7d32;color:#fff}.dpush.m{background:#f9a825;color:#222}.dpush.n{color:var(--muted)}
+.dlinks{display:flex;flex-wrap:wrap;gap:6px}
+.dlinks a{font-size:12px;padding:5px 9px;border:1px solid var(--border);border-radius:8px;text-decoration:none;color:var(--text)}
+.dlinks a:hover{border-color:var(--c)}
+.dnote{color:var(--muted);font-size:11px;margin-top:10px;line-height:1.45}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="duckbox">
+    <div class="dhead"><b id="duckTitle"></b><button id="duckRefresh" type="button">↻ Refresh</button></div>
+    <div class="dsub" id="duckSub"></div>
+    <div class="dseason" id="duckSeason" hidden></div>
+    <div id="duckMap" role="img" aria-label="Map of recent duck sightings"></div>
+    <div class="dleg"><span><i style="background:#c62828"></i>0–3 days ago</span><span><i style="background:#fb8c00"></i>4–7 days</span><span><i style="background:#fdd835"></i>8–14 days</span><span id="duckLegHome"></span></div>
+    <div id="duckBody"><p class="dnote">Loading sightings…</p></div>
+  </div>
+</div>
+<script>
+/* =====================================================================
+   CONFIG — everything location-specific lives here. Edit this block only.
+   ===================================================================== */
+const DUCK = {
+  title: 'Duck migration · Mississippi Flyway',
+  subtitle: 'Northern Missouri to the southeast tip of Arkansas, including West Tennessee · last 14 days',
+  home: {name:'Alamo', lat:35.7848, lon:-89.117},                    // star on the map
+  box: {swlat:33.0, swlng:-95.8, nelat:40.6, nelng:-87.9},          // area to pull sightings from
+  days: 14,                                                          // max sighting age
+  season: {from:[11,15], to:[2,7]},                                  // [month, day]; only shows a note outside it
+  zones: [                                                           // north → south latitude bands
+    {name:'North Missouri',                  lo:39.0, hi:99},
+    {name:'Central & south Missouri',        lo:37.0, hi:39.0},
+    {name:'Bootheel, NE Arkansas & West TN', lo:35.5, hi:37.0},
+    {name:'Central & SE Arkansas',           lo:0,    hi:35.5}],
+  // Push outlook: FIRST = where birds leave from (drives the push logic), LAST = home.
+  wx: [{name:'Kirksville, MO', lat:40.19, lon:-92.58}, {name:'Poplar Bluff, MO', lat:36.76, lon:-90.39}, {name:'Alamo, TN', lat:35.7848, lon:-89.117}],
+  timezone: 'America/Chicago',
+  ebird: {'mallard':'mallar3','gadwall':'gadwal','northern shoveler':'norsho','green-winged teal':'gnwtea','blue-winged teal':'buwtea',
+    'ring-necked duck':'rinduc','wood duck':'wooduc','canvasback':'canvas','lesser scaup':'lessca','greater scaup':'gresca','bufflehead':'buffle',
+    'ruddy duck':'rudduc','northern pintail':'norpin','american wigeon':'amewig','hooded merganser':'hoomer','common merganser':'commer',
+    'red-breasted merganser':'rebmer','redhead':'redhea','common goldeneye':'comgol','black-bellied whistling-duck':'bbwduc',
+    'american black duck':'ambduc','mottled duck':'motduc','cinnamon teal':'cintea','long-tailed duck':'lotduc'},
+  links: [
+    ['Migration Station USA (weekly)', 'https://migrationstationusa.com'],
+    ['MDC waterfowl counts (Missouri areas)', 'https://mdc12.mdc.mo.gov/Applications/publicreportviewer?listFor=WaterFowl&reporttitle=Waterfowl%20Hunting%20Information'],
+    ['MDC Mississippi Flyway dashboard', 'https://mdc.mo.gov/hunting-trapping/species/waterfowl/mississippi-flyway-dashboard'],
+    ['AGFC waterfowl reports (Arkansas)', 'https://www.agfc.com/news/'],
+    ['TWRA waterfowl counts (Tennessee)', 'https://www.tn.gov/content/tn/twra/hunting/migratory-birds/waterfowl-counts.html'],
+    ['TWRA West TN WMA crop & blind status', 'https://www.tn.gov/twra/hunting/migratory-birds/region-1-waterfowl-areas-and-crops-status.html'],
+    ['Forbes Biological Station aerial counts (Illinois River)', 'https://forbes-bio-station.inhs.illinois.edu/research/waterfowl-aerial-inventories/'],
+    ['DU migration map', 'https://www.ducks.org/migrationmap'],
+    ['eBird: Missouri', 'https://ebird.org/region/US-MO'], ['eBird: Arkansas', 'https://ebird.org/region/US-AR'], ['eBird: Tennessee', 'https://ebird.org/region/US-TN'],
+    ['eBird: Gibson County, TN', 'https://ebird.org/region/US-TN-053']]
+};
+/* ===================== end CONFIG ===================== */
+
+// Data: iNaturalist (Anatidae, taxon 6912; public API, no key) and Open-Meteo (no key). Both allow cross-origin calls,
+// so this page works from any normal web host (GitHub Pages, Netlify, a local file). It will NOT load data inside a
+// claude.ai artifact, which blocks outside hosts. eBird has no open API, so it is linked rather than pulled.
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const compass = d => d==null ? '' : ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'][Math.round(d/22.5)%16];
+const fmtTime = d => { try{ return d.toLocaleString([], {weekday:'short', hour:'numeric', minute:'2-digit'}); }catch(e){ return ''; } };
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const daysAgo = s => { const [y,m,d] = s.split('-').map(Number); const t = new Date(); t.setHours(0,0,0,0); return Math.round((t - new Date(y,m-1,d))/864e5); };
+const dayName = s => { const [y,m,d] = s.split('-').map(Number); return new Date(y,m-1,d).toLocaleDateString([], {weekday:'short', month:'numeric', day:'numeric'}); };
+const darkMQ = matchMedia('(prefers-color-scheme: dark)');
+
+const duckState = {data:null, wx:null, at:0, err:null, loading:null, map:null, layer:null};
+
+function inSeason(d=new Date()){
+  const md = (d.getMonth()+1)*100 + d.getDate(), a = DUCK.season.from[0]*100 + DUCK.season.from[1], b = DUCK.season.to[0]*100 + DUCK.season.to[1];
+  return a <= b ? (md >= a && md <= b) : (md >= a || md <= b);   // handles seasons that wrap past New Year
+}
+
+async function loadDucks(){
+  if(duckState.loading) return duckState.loading;
+  duckState.loading = (async()=>{
+    const start = new Date(); start.setDate(start.getDate() - (DUCK.days-1));
+    const b = DUCK.box, base = `https://api.inaturalist.org/v1/observations?taxon_id=6912&swlat=${b.swlat}&swlng=${b.swlng}&nelat=${b.nelat}&nelng=${b.nelng}`+
+      `&d1=${ymd(start)}&quality_grade=research,needs_id&verifiable=true&per_page=200&order=desc&order_by=observed_on`;
+    const obs = []; duckState.err = null;
+    try{
+      for(let page=1; page<=5; page++){
+        const j = await fetch(`${base}&page=${page}`).then(r=>{ if(!r.ok) throw 0; return r.json(); });
+        obs.push(...(j.results||[]));
+        if(obs.length >= (j.total_results||0) || !(j.results||[]).length) break;
+      }
+    }catch(e){ if(!obs.length) duckState.err = 'Could not reach iNaturalist right now.'; }
+    const ducks = [];
+    for(const o of obs){
+      const t = o.taxon || {}, name = t.preferred_common_name || t.name || '';
+      if(!o.observed_on || !o.location || !['species','subspecies','hybrid'].includes(t.rank)) continue;
+      if(/goose|geese|swan|brant/i.test(name)) continue;                 // ducks only
+      const [lat, lon] = o.location.split(',').map(Number);
+      const age = daysAgo(o.observed_on);
+      if(!(age >= 0 && age < DUCK.days)) continue;                       // never older than DUCK.days
+      ducks.push({id:o.id, lat, lon, age, date:o.observed_on, name:name.charAt(0).toUpperCase()+name.slice(1), place:o.place_guess || '', grade:o.quality_grade});
+    }
+    duckState.data = ducks; duckState.at = Date.now();
+    try{
+      const w = DUCK.wx, u = `https://api.open-meteo.com/v1/forecast?latitude=${w.map(x=>x.lat).join(',')}&longitude=${w.map(x=>x.lon).join(',')}`+
+        `&daily=temperature_2m_max,temperature_2m_min,wind_direction_10m_dominant,wind_speed_10m_max&temperature_unit=fahrenheit&wind_speed_unit=mph`+
+        `&timezone=${encodeURIComponent(DUCK.timezone)}&past_days=1&forecast_days=7`;
+      const j = await fetch(u).then(r=>{ if(!r.ok) throw 0; return r.json(); });
+      duckState.wx = [].concat(j);
+    }catch(e){ duckState.wx = null; }
+  })().finally(()=>{ duckState.loading = null; });
+  return duckState.loading;
+}
+
+// A "push" = north winds plus a sharp cold drop or a hard freeze up north: the classic trigger that moves ducks down the flyway.
+function duckPush(){
+  const w = duckState.wx; if(!w || !w[0] || !w[0].daily) return [];
+  const N = w[0].daily, H = w[w.length-1] && w[w.length-1].daily, out = [];
+  for(let i=1; i<N.time.length; i++){
+    const dir = N.wind_direction_10m_dominant[i], hi = N.temperature_2m_max[i], lo = N.temperature_2m_min[i], prevHi = N.temperature_2m_max[i-1];
+    const north = dir!=null && (dir >= 290 || dir <= 30);
+    const drop = hi!=null && prevHi!=null && prevHi - hi >= 10;
+    const freeze = (lo!=null && lo <= 25) || (hi!=null && hi <= 32);
+    const level = north && (drop || freeze) ? 's' : (north || drop || (hi!=null && hi<=32)) ? 'm' : 'n';
+    const why = [north && 'north wind', drop && `${Math.round(prevHi-hi)}° colder`, freeze && (hi<=32 ? 'ice-up cold' : 'hard freeze')].filter(Boolean).join(', ');
+    out.push({date:N.time[i], dir, wind:N.wind_speed_10m_max[i], hi, lo, level, why, hHi:H && H.temperature_2m_max[i], hLo:H && H.temperature_2m_min[i]});
+  }
+  return out;
+}
+
+const duckColor = age => age <= 3 ? '#c62828' : age <= 7 ? '#fb8c00' : '#fdd835';
+function drawDuckMap(){
+  const b = DUCK.box;
+  if(!duckState.map){
+    const m = duckState.map = L.map('duckMap', {zoomControl:true, scrollWheelZoom:false, zoomSnap:0.25});
+    const shade = darkMQ.matches ? 'Dark' : 'Light', ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/';
+    L.tileLayer(`${ESRI}World_${shade}_Gray_Base/MapServer/tile/{z}/{y}/{x}`, {maxZoom:16, attribution:'Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors'}).addTo(m);
+    m.createPane('labels'); m.getPane('labels').style.zIndex = 450; m.getPane('labels').style.pointerEvents = 'none';
+    L.tileLayer(`${ESRI}World_${shade}_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, {maxZoom:16, pane:'labels'}).addTo(m);   // state lines + labels
+    for(const z of DUCK.zones.slice(1)) L.polyline([[z.hi, b.swlng], [z.hi, b.nelng]], {color:'#558b2f', weight:1.5, dashArray:'6 6', opacity:.8, interactive:false}).addTo(m);
+    L.marker([DUCK.home.lat, DUCK.home.lon], {icon:L.divIcon({className:'', html:'<div style="font-size:20px;line-height:20px;color:#1b5e20;text-shadow:0 0 3px #fff">★</div>', iconSize:[20,20], iconAnchor:[10,10]})})
+      .bindTooltip(DUCK.home.name).addTo(m);
+  }
+  const m = duckState.map;
+  if(duckState.layer) duckState.layer.remove();
+  duckState.layer = L.layerGroup((duckState.data||[]).slice().sort((a,c)=>c.age-a.age).map(o=>
+    L.circleMarker([o.lat, o.lon], {radius:6, color:'#333', weight:1, fillColor:duckColor(o.age), fillOpacity:.9})
+      .bindPopup(`<b>${esc(o.name)}</b><br>${esc(dayName(o.date))} · ${o.age===0 ? 'today' : o.age+' d ago'}<br>${esc(o.place)}<br>`+
+        `<a href="https://www.inaturalist.org/observations/${o.id}" target="_blank" rel="noopener">View sighting</a>${o.grade==='needs_id' ? ' (not yet confirmed)' : ''}`)
+  )).addTo(m);
+  setTimeout(()=>{ m.invalidateSize(); m.fitBounds([[b.swlat, b.swlng], [b.nelat, b.nelng]]); }, 50);
+}
+
+function duckLinksHTML(){
+  return `<div class="dcard" style="margin-top:14px"><h3>Weekly reports & counts</h3><div class="dlinks">${DUCK.links.map(([t,u])=>`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join('')}</div></div>`;
+}
+function duckBodyHTML(){
+  const d = duckState.data || [];
+  if(duckState.err && !d.length) return `<p class="dnote">${esc(duckState.err)} Try again in a few minutes, or use the links below.</p>` + duckLinksHTML();
+  const zoneRows = DUCK.zones.map(z=>{
+    const zs = d.filter(o=>o.lat>=z.lo && o.lat<z.hi), a = zs.filter(o=>o.age<7).length, p = zs.length - a;
+    const tr = a>p ? `<span class="dup">▲ ${a-p}</span>` : a<p ? `<span class="ddn">▼ ${p-a}</span>` : '–';
+    return `<tr><td>${esc(z.name)}</td><td>${zs.length}</td><td>${new Set(zs.map(o=>o.name)).size}</td><td>${a}</td><td>${p}</td><td>${tr}</td></tr>`;
+  }).join('');
+  const sp = {};
+  for(const o of d){ const s = sp[o.name] = sp[o.name] || {n:0, wk:0, last:99, lat:[]}; s.n++; if(o.age<7) s.wk++; s.last = Math.min(s.last, o.age); s.lat.push(o.lat); }
+  const spRows = Object.entries(sp).sort((a,b)=>b[1].n-a[1].n).map(([name,s])=>{
+    const code = DUCK.ebird[name.toLowerCase()];
+    return `<tr><td>${esc(name)}</td><td>${s.n}</td><td>${s.wk}</td><td>${s.last===0?'today':s.last+' d'}</td><td>${Math.min(...s.lat).toFixed(1)}–${Math.max(...s.lat).toFixed(1)}°N</td>`+
+      `<td>${code ? `<a href="https://ebird.org/map/${code}" target="_blank" rel="noopener">eBird map</a>` : ''}</td></tr>`;
+  }).join('') || `<tr><td colspan="6">No duck sightings reported in the last ${DUCK.days} days.</td></tr>`;
+  const push = duckPush(), origin = DUCK.wx[0].name.split(',')[0], home = DUCK.wx[DUCK.wx.length-1].name.split(',')[0];
+  const pushRows = push.map(p=>`<tr><td>${esc(dayName(p.date))}</td><td>${Math.round(p.hi)}° / ${Math.round(p.lo)}°</td><td>${compass(p.dir)} ${Math.round(p.wind)}</td>`+
+    `<td>${p.hHi!=null ? Math.round(p.hHi)+'° / '+Math.round(p.hLo)+'°' : ''}</td>`+
+    `<td>${p.level==='s' ? '<span class="dpush s">Push likely</span>' : p.level==='m' ? '<span class="dpush m">Possible</span>' : '<span class="dpush n">—</span>'}</td></tr>`).join('');
+  const newest = d.length ? Math.min(...d.map(o=>o.age)) : null;
+  return `<div class="dgrid">
+    <div class="dcard"><h3>By zone · north to south</h3>
+      <table><tr><th>Zone</th><th>Sightings</th><th>Species</th><th>Last 7 d</th><th>Prior 7 d</th><th>Trend</th></tr>${zoneRows}</table>
+      <div class="dnote">More sightings this week than last in the southern zones usually means birds are arriving; the north emptying out is the other half of the signal.</div></div>
+    <div class="dcard"><h3>Migration push outlook</h3>
+      ${push.length ? `<table><tr><th>Day</th><th>${esc(origin)} hi/lo</th><th>Wind (mph)</th><th>${esc(home)} hi/lo</th><th></th></tr>${pushRows}</table>
+      <div class="dnote">${esc(origin)} is where the next wave leaves from. North winds with a 10°+ temperature drop, a hard freeze, or highs at or below freezing (ice-up) are what push ducks south. Forecast: Open-Meteo.</div>`
+      : '<p class="dnote">Forecast unavailable right now.</p>'}</div>
+  </div>
+  <div class="dcard" style="margin-top:14px"><h3>Species · last ${DUCK.days} days</h3>
+    <table><tr><th>Species</th><th>Sightings</th><th>Last 7 d</th><th>Latest</th><th>Range seen</th><th></th></tr>${spRows}</table></div>
+  ${duckLinksHTML()}
+  <div class="dnote">Sightings are community reports from iNaturalist (${d.length} in the last ${DUCK.days} days${newest!=null ? `, newest ${newest===0?'today':newest+' d ago'}` : ''}). They show where and which ducks are being seen, not how many are there. For counts, use the state surveys above. Updated ${esc(fmtTime(new Date(duckState.at)))}.</div>`;
+}
+
+async function render(){
+  $('duckBody').innerHTML = '<p class="dnote">Loading sightings…</p>';
+  drawDuckMap();
+  await loadDucks();
+  drawDuckMap();
+  $('duckBody').innerHTML = duckBodyHTML();
+  const next = duckPush().slice(1, 4).find(p=>p.level==='s');
+  if(next) $('duckSub').textContent = `${DUCK.subtitle} · Migration push likely ${dayName(next.date)} (${next.why})`;
+}
+
+document.title = DUCK.title;
+$('duckTitle').textContent = DUCK.title;
+$('duckSub').textContent = DUCK.subtitle;
+$('duckLegHome').textContent = `★ ${DUCK.home.name} · dashed lines = report zones`;
+if(!inSeason()){
+  const f = DUCK.season.from, t = DUCK.season.to, mn = m => new Date(2000, m-1, 1).toLocaleString([], {month:'short'});
+  $('duckSeason').hidden = false;
+  $('duckSeason').textContent = `Out of season (${mn(f[0])} ${f[1]} – ${mn(t[0])} ${t[1]}). Sightings below are whatever's been reported in the last ${DUCK.days} days.`;
+}
+$('duckRefresh').addEventListener('click', render);
+render();
+setInterval(render, 60*60*1000);
+</script>
+</body>
+</html>
